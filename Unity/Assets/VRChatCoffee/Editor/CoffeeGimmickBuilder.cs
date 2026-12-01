@@ -112,7 +112,8 @@ namespace VRChatCoffee
             // ---- ③ グラインダーのボウル（Use） ----
             var bowl = F(root, "Grinder_BowlTouchArea").gameObject;
             var sc = bowl.AddComponent<SphereCollider>();
-            sc.isTrigger = true; sc.radius = 0.07f / Mathf.Max(0.0001f, bowl.transform.lossyScale.x);
+            sc.isTrigger = true; sc.enabled = false;   // 豆が入るまで Use できない
+            station.grindCollider = sc; sc.radius = 0.07f / Mathf.Max(0.0001f, bowl.transform.lossyScale.x);
             var grind = UdonSharpUndo.AddComponent<CoffeeGrindButton>(bowl);
             grind.station = station;
             grind.InteractionText = "豆を挽く";
@@ -122,7 +123,7 @@ namespace VRChatCoffee
             station.kettlePour = MakePour(F(root, "Kettle_ParticleEmitter"), F(root, "Kettle_Body"), "WaterPour",
                 new Color(0.80f, 0.92f, 1f, 0.55f), 0.0045f, 0.32f);
             station.serverPour = MakePour(F(root, "Server_ParticleEmitter"), F(root, "Server_Glass"), "CoffeePour",
-                new Color(0.20f, 0.09f, 0.03f, 0.92f), 0.007f, 0.22f);
+                new Color(0.30f, 0.14f, 0.05f, 0.95f), 0.008f, 0.16f);
 
             // ---- ⑥ フィルターの当たり判定（水平の薄い板） ----
             var filter = F(root, "Dripper_Filter").GetComponent<Renderer>().bounds;
@@ -255,9 +256,9 @@ namespace VRChatCoffee
 
             var r = go.GetComponent<ParticleSystemRenderer>();
             var mat = PourMaterial();
-            r.sharedMaterial = mat;                // 粒（帯と同じ幅なので帯に溶け込む）
-            r.trailMaterial = mat;                 // 帯（丸いテクスチャを幅方向に引き伸ばして円柱っぽいツヤ）
-            r.renderMode = ParticleSystemRenderMode.Billboard;
+            r.renderMode = ParticleSystemRenderMode.None; // 粒は描かない（描くと数珠つなぎの点に見える）
+            r.sharedMaterial = mat;
+            r.trailMaterial = mat;                 // 帯だけ描く。幅方向にツヤのある液柱テクスチャ
             return ps;
         }
 
@@ -265,10 +266,21 @@ namespace VRChatCoffee
         {
             var path = Root + "/Materials/M_PourStream.mat";
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (m != null) return m;
-            var src = AssetDatabase.GetBuiltinExtraResource<Material>("Default-ParticleSystem.mat");
-            m = new Material(src) { name = "M_PourStream" };
-            AssetDatabase.CreateAsset(m, path);
+            if (m == null)
+            {
+                var src = AssetDatabase.GetBuiltinExtraResource<Material>("Default-ParticleSystem.mat");
+                m = new Material(src) { name = "M_PourStream" };
+                AssetDatabase.CreateAsset(m, path);
+            }
+            var texPath = Root + "/Textures/T_PourStream.png";
+            var ti = (TextureImporter)AssetImporter.GetAtPath(texPath);
+            if (ti != null && (ti.wrapMode != TextureWrapMode.Clamp || !ti.alphaIsTransparency))
+            {
+                ti.wrapMode = TextureWrapMode.Clamp; ti.alphaIsTransparency = true; ti.mipmapEnabled = false;
+                ti.SaveAndReimport();
+            }
+            m.mainTexture = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+            EditorUtility.SetDirty(m);
             return m;
         }
 

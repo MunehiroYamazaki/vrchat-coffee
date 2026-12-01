@@ -49,6 +49,9 @@ namespace VRChatCoffee
         public AudioSource grindAudio;
         public AudioSource gulpAudio;
 
+        [Header("グラインダーのボウル（Use 用の当たり判定）")]
+        public Collider grindCollider;
+
         [Header("時間・量")]
         public float grindSeconds = 4f;
         public float brewSeconds = 10f;
@@ -74,7 +77,11 @@ namespace VRChatCoffee
         [HideInInspector] public Vector3 crankAxisLocal;
         SkinnedMeshRenderer waterSmr, serverSmr;
         float lastSyncedLocal;
-        float mugShown;                    // 表示中のマグの量（0〜1）。目標に向かってなめらかに動く
+        // マグの液面の高さ（local Z）。3→満杯 2 1 0→空。
+        // 底のほうは厚みで見えないので、1/3 ではなく 0.5 などにしてある（3回目で初めて空に見える）
+        float[] mugHeights = { 0f, 0.5f, 0.76f, 1f };
+        float mugShown, mugFrom, mugTo, mugAnimStart = -100f;
+        float lastDrinkTime = -100f;
 
         void Start()
         {
@@ -171,6 +178,8 @@ namespace VRChatCoffee
         public void Drink()
         {
             if (mugLevel <= 0) return;
+            if (Time.time - lastDrinkTime < 0.5f) return; // 1回の Use で2回減らない
+            lastDrinkTime = Time.time;
             TakeOwnership();
             mugLevel--;
             Commit();
@@ -290,23 +299,24 @@ namespace VRChatCoffee
 
             // ④の前：粉がたまるまでドロワーは持てない（持っている最中は外さない）
             drawer.pickupable = drawerFull || drawer.IsHeld;
+
+            // ③の前：豆が入って、まだ挽いていないときだけボウルを Use できる
+            if (grindCollider != null) grindCollider.enabled = bowlFull && grindStartMs == 0;
         }
 
-        /// <summary>⑪ マグの量を目標までアニメーションで増減させる（local Z が高さ）</summary>
+        /// <summary>⑪ マグの量を、1回の流れでなめらかに目標の高さまで動かす（local Z が高さ）</summary>
         void UpdateMug()
         {
-            float target = mugLevel / 3f;
-            if (mugShown != target)
+            float target = mugHeights[Mathf.Clamp(mugLevel, 0, 3)];
+            if (target != mugTo)
             {
-                float speed = (1f / 3f) / Mathf.Max(0.05f, sipSeconds);
-                if (target > mugShown) speed *= 3f; // 注がれるときは少し速く
-                mugShown = Mathf.MoveTowards(mugShown, target, speed * Time.deltaTime);
+                mugFrom = mugShown; mugTo = target; mugAnimStart = Time.time;
             }
-            // ごくっ、ごくっと揺れながら減る
-            float wobble = 0f;
-            if (mugShown > target) wobble = Mathf.Abs(Mathf.Sin(Time.time * 14f)) * 0.03f;
-            float h = Mathf.Clamp01(mugShown + wobble);
-            if (mugShown > 0.001f) mugCoffee.localScale = new Vector3(1f, 1f, h);
+            float dur = target > mugFrom ? sipSeconds * 0.6f : sipSeconds;
+            float k = Mathf.Clamp01((Time.time - mugAnimStart) / Mathf.Max(0.05f, dur));
+            k = k * k * (3f - 2f * k); // ゆっくり始まってゆっくり止まる
+            mugShown = Mathf.Lerp(mugFrom, mugTo, k);
+            if (mugShown > 0.001f) mugCoffee.localScale = new Vector3(1f, 1f, mugShown);
             else mugCoffee.localScale = Vector3.zero;
         }
 
