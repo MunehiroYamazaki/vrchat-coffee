@@ -22,7 +22,7 @@ namespace VRChatCoffee
         const int DefaultLayer = 0;
 
         static readonly string[] Scripts =
-            { "CoffeeStation", "CoffeeGrindButton", "CoffeeParticleTarget", "CoffeeMug" };
+            { "CoffeeStation", "CoffeeGrindButton", "CoffeeParticleTarget", "CoffeeMug", "CoffeeResetButton" };
 
         [MenuItem("Tools/VRChat Coffee/Build Gimmick Prefab")]
         public static void Build()
@@ -104,6 +104,9 @@ namespace VRChatCoffee
             station.mugCoffee = F(root, "Mug_Coffee");
             station.kettleUpLocal = station.kettle.transform.InverseTransformDirection(root.transform.up);
             station.serverUpLocal = station.server.transform.InverseTransformDirection(root.transform.up);
+            var tools = new[] { station.scoop, station.drawer, station.kettle, station.server, station.mug };
+            station.restPos = tools.Select(x => x.transform.localPosition).ToArray();
+            station.restRot = tools.Select(x => x.transform.localRotation).ToArray();
             station.crankAxisLocal = station.grinderCrank.InverseTransformDirection(root.transform.up);
             foreach (var t in new[] { station.scoopBeans, station.grinderBeans, station.grinderStream, station.drawerGrounds,
                                       station.dripperGrounds, station.dripperWater, station.dripStream, station.serverCoffee, station.mugCoffee })
@@ -147,7 +150,51 @@ namespace VRChatCoffee
             station.grindAudio = MakeAudio(F(root, "Grinder").gameObject, "grind", true);
             station.gulpAudio = MakeAudio(F(root, "Mug").gameObject, "gulp", false);
 
+            // ---- リセットボタン（カウンターの右端） ----
+            var counter = F(root, "Counter").GetComponent<Renderer>().bounds;
+            var btn = MakeResetButton(root.transform,
+                new Vector3(counter.max.x - 0.07f, counter.max.y, counter.center.z));
+            var rb = UdonSharpUndo.AddComponent<CoffeeResetButton>(btn);
+            rb.station = station;
+            rb.InteractionText = "リセット（最初に戻す）";
+            Save(rb);
+
             Save(station);
+        }
+
+        static GameObject MakeResetButton(Transform parent, Vector3 worldBase)
+        {
+            var matPath = Root + "/Materials/M_ResetButton.mat";
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+            if (mat == null)
+            {
+                mat = new Material(Shader.Find("Standard"));
+                mat.SetColor("_Color", new Color(0.85f, 0.12f, 0.1f));
+                mat.SetFloat("_Glossiness", 0.6f);
+                AssetDatabase.CreateAsset(mat, matPath);
+            }
+            var baseMat = AssetDatabase.LoadAssetAtPath<Material>(Root + "/Materials/M_BlackPlastic.mat");
+
+            var holder = new GameObject("ResetButton");
+            holder.transform.SetParent(parent, false);
+            holder.transform.position = worldBase;
+            holder.transform.rotation = Quaternion.identity;
+
+            var b = GameObject.CreatePrimitive(PrimitiveType.Cylinder);   // 台座
+            b.name = "Base";
+            Object.DestroyImmediate(b.GetComponent<Collider>());
+            b.transform.SetParent(holder.transform, false);
+            b.transform.localPosition = new Vector3(0, 0.006f, 0);
+            b.transform.localScale = new Vector3(0.07f, 0.006f, 0.07f);
+            if (baseMat) b.GetComponent<Renderer>().sharedMaterial = baseMat;
+
+            var top = GameObject.CreatePrimitive(PrimitiveType.Cylinder); // 赤いボタン
+            top.name = "Button";
+            top.transform.SetParent(holder.transform, false);
+            top.transform.localPosition = new Vector3(0, 0.017f, 0);
+            top.transform.localScale = new Vector3(0.05f, 0.006f, 0.05f);
+            top.GetComponent<Renderer>().sharedMaterial = mat;
+            return top;
         }
 
         static VRCPickup MakePickup(Transform t, string[] colliderParts, string label)

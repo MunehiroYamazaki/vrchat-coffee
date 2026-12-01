@@ -75,6 +75,10 @@ namespace VRChatCoffee
         [HideInInspector] public Vector3 kettleUpLocal;
         [HideInInspector] public Vector3 serverUpLocal;
         [HideInInspector] public Vector3 crankAxisLocal;
+        Quaternion crankRestRotation;
+        // 道具の初期位置（スプーン, ドロワー, ケトル, サーバー, マグ の順。ローカル座標）。ビルダーが設定する
+        [HideInInspector] public Vector3[] restPos;
+        [HideInInspector] public Quaternion[] restRot;
         SkinnedMeshRenderer waterSmr, serverSmr;
         float lastSyncedLocal;
         // マグの液面の高さ（local Z）。3→満杯 2 1 0→空。
@@ -88,6 +92,7 @@ namespace VRChatCoffee
             waterSmr = dripperWater.GetComponent<SkinnedMeshRenderer>();
             serverSmr = serverCoffee.GetComponent<SkinnedMeshRenderer>();
             server.pickupable = false;
+            crankRestRotation = grinderCrank.localRotation;
             ApplyVisuals();
         }
 
@@ -341,7 +346,10 @@ namespace VRChatCoffee
             serverSmr.SetBlendShapeWeight(3, w75 * 100f);
         }
 
-        /// <summary>全部最初に戻す</summary>
+        /// <summary>
+        /// リセットボタン：全部を手順①の前（スプーンに豆を入れる前）に戻し、道具を初期位置に戻す。
+        /// 道具は持っている人がいても手から離れる（オーナーを取って Respawn するため）。
+        /// </summary>
         public void ResetAll()
         {
             TakeOwnership();
@@ -349,6 +357,32 @@ namespace VRChatCoffee
             grindStartMs = brewStartMs = 0;
             filterWater = mugLevel = mugHits = 0;
             Commit();
+
+            RespawnPickup(scoop, 0);
+            RespawnPickup(drawer, 1);
+            RespawnPickup(kettle, 2);
+            RespawnPickup(server, 3);
+            RespawnPickup(mug, 4);
+            SendCustomNetworkEvent(VRC.Udon.Common.Interfaces.NetworkEventTarget.All, nameof(ResetLocalVisuals));
+        }
+
+        void RespawnPickup(VRCPickup p, int i)
+        {
+            Networking.SetOwner(Networking.LocalPlayer, p.gameObject);
+            if (p.IsHeld) p.Drop();
+            var t = p.transform;
+            t.localPosition = restPos[i];
+            t.localRotation = restRot[i];
+        }
+
+        /// <summary>各自の画面で、アニメ途中のもの（液面・ハンドル）もすぐ初期状態にする</summary>
+        public void ResetLocalVisuals()
+        {
+            mugShown = mugFrom = mugTo = 0f;
+            mugCoffee.localScale = Vector3.zero;
+            grinderCrank.localRotation = crankRestRotation;
+            if (grindAudio != null) grindAudio.Stop();
+            ApplyVisuals();
         }
     }
 }
