@@ -1,0 +1,326 @@
+using UdonSharp;
+using UnityEngine;
+using VRC.SDK3.Components;
+using VRC.SDKBase;
+
+namespace VRChatCoffee
+{
+    /// <summary>
+    /// ハンドドリップの一連の流れをまとめて管理する本体。
+    /// 状態は全員に同期する（操作した人がオーナーになって書き込む）。
+    /// 時間で進むアニメ（豆挽き・抽出）は開始時刻だけを同期して、各自が同じ進み方で再生する。
+    /// </summary>
+    [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
+    public class CoffeeStation : UdonSharpBehaviour
+    {
+        [Header("持てる道具（VRCPickup）")]
+        public VRCPickup scoop;
+        public VRCPickup drawer;
+        public VRCPickup kettle;
+        public VRCPickup server;
+        public VRCPickup mug;
+
+        [Header("当たり判定の基準点")]
+        public Transform scoopBowl;        // スプーンの先
+        public Transform beanBagTouch;     // 豆袋の口
+        public Transform grinderBowlTouch; // グラインダーのボウル
+        public Transform drawerCenter;     // ドロワーの中心
+        public Transform dripperTouch;     // ドリッパーの口
+        public float touchRadius = 0.08f;
+
+        [Header("表示を切り替えるもの")]
+        public Transform scoopBeans;
+        public Transform grinderBeans;
+        public Transform grinderStream;
+        public Transform grinderCrank;
+        public Transform drawerGrounds;
+        public Transform dripperGrounds;
+        public Transform dripperWater;     // Drain シェイプキー
+        public Transform dripStream;
+        public Transform serverCoffee;     // L0/L25/L50/L75 シェイプキー
+        public Transform mugCoffee;
+
+        [Header("注ぐ")]
+        public ParticleSystem kettlePour;
+        public ParticleSystem serverPour;
+        public float pourAngle = 45f;
+
+        [Header("音")]
+        public AudioSource grindAudio;
+        public AudioSource gulpAudio;
+
+        [Header("時間・量")]
+        public float grindSeconds = 4f;
+        public float brewSeconds = 10f;
+        public int waterHitsToFill = 40;
+        public int coffeeHitsToFill = 25;
+
+        // ---- 同期する状態 ----
+        [UdonSynced] bool scoopFull;
+        [UdonSynced] bool bowlFull;
+        [UdonSynced] bool drawerFull;
+        [UdonSynced] bool filterGrounds;
+        [UdonSynced] int grindStartMs;   // 0 = 挽いていない
+        [UdonSynced] int filterWater;    // 当たった水の数
+        [UdonSynced] int brewStartMs;    // 0 = 抽出していない
+        [UdonSynced] bool serverFull;
+        [UdonSynced] int mugLevel;       // 0〜3
+        [UdonSynced] int mugHits;
+
+        // 置いたときの「上」方向（各道具のローカル座標）。ビルダーが設定する
+        [HideInInspector] public Vector3 kettleUpLocal;
+        [HideInInspector] public Vector3 serverUpLocal;
+        [HideInInspector] public Vector3 crankAxisLocal;
+        SkinnedMeshRenderer waterSmr, serverSmr;
+        float lastSyncedLocal;
+
+        void Start()
+        {
+            waterSmr = dripperWater.GetComponent<SkinnedMeshRenderer>();
+            serverSmr = serverCoffee.GetComponent<SkinnedMeshRenderer>();
+            server.pickupable = false;
+            ApplyVisuals();
+        }
+
+        // ================= 毎フレーム =================
+        void Update()
+        {
+            CheckTouches();
+            UpdateTimedAnimations();
+            UpdatePour(kettlePour, kettle.transform, kettleUpLocal, true);
+            UpdatePour(serverPour, server.transform, serverUpLocal, serverFull);
+        }
+
+        bool HeldByMe(VRCPickup p)
+        {
+            return p.IsHeld && Networking.IsOwner(p.gameObject);
+        }
+
+        void CheckTouches()
+        {
+            // ① スプーンを持ったまま豆袋にタッチ → 豆が盛られる
+            if (!scoopFull && HeldByMe(scoop) && Near(scoopBowl, beanBagTouch))
+            {
+                TakeOwnership(); scoopFull = true; Commit();
+            }
+            // ② 豆の乗ったスプーンをグラインダーのボウルへ
+            if (scoopFull && !bowlFull && grindStartMs == 0 && !drawerFull && HeldByMe(scoop) && Near(scoopBowl, grinderBowlTouch))
+            {
+                TakeOwnership(); scoopFull = false; bowlFull = true; Commit();
+            }
+            // ④ 粉の入ったドロワーをドリッパーにタッチ → フィルターに粉
+            if (drawerFull && !filterGrounds && HeldByMe(drawer) && Near(drawerCenter, dripperTouch))
+            {
+                TakeOwnership(); drawerFull = false; filterGrounds = true; filterWater = 0; Commit();
+            }
+        }
+
+        bool Near(Transform a, Transform b)
+        {
+            return Vector3.Distance(a.position, b.position) < touchRadius;
+        }
+
+        // ================= ③ 豆を挽く =================
+        public void TryGrind()
+        {
+            if (!bowlFull || grindStartMs != 0) return;
+            TakeOwnership();
+            grindStartMs = Networking.GetServerTimeInMilliseconds();
+            if (grindStartMs == 0) grindStartMs = 1;
+            Commit();
+        }
+
+        // ================= ⑥ 水がフィルターに当たった =================
+        public void OnWaterHit()
+        {
+            if (!Networking.IsOwner(kettle.gameObject)) return; // 注いでいる人だけが数える
+            if (!filterGrounds || brewStartMs != 0 || serverFull) return;
+            TakeOwnership();
+            filterWater++;
+            if (filterWater >= waterHitsToFill)
+            {
+                // ⑦ 抽出開始
+                brewStartMs = Networking.GetServerTimeInMilliseconds();
+                if (brewStartMs == 0) brewStartMs = 1;
+                Commit();
+            }
+            else if (Time.time - lastSyncedLocal > 0.25f) Commit();
+            else ApplyVisuals();
+        }
+
+        // ================= ⑩ コーヒーがマグに当たった =================
+        public void OnCoffeeHit()
+        {
+            if (!Networking.IsOwner(server.gameObject)) return;
+            if (!serverFull || mugLevel > 0) return;
+            TakeOwnership();
+            mugHits++;
+            if (mugHits >= coffeeHitsToFill)
+            {
+                mugLevel = 3; mugHits = 0;
+                serverFull = false; // サーバーは空になる → もう一度最初から淹れられる
+                filterGrounds = false; filterWater = 0;
+                Commit();
+            }
+        }
+
+        // ================= ⑪ 飲む =================
+        public void Drink()
+        {
+            if (mugLevel <= 0) return;
+            TakeOwnership();
+            mugLevel--;
+            Commit();
+            SendCustomNetworkEvent(VRC.Udon.Common.Interfaces.NetworkEventTarget.All, nameof(PlayGulp));
+        }
+
+        public void PlayGulp()
+        {
+            if (gulpAudio != null) gulpAudio.Play();
+        }
+
+        // ================= 時間で進むアニメ =================
+        void UpdateTimedAnimations()
+        {
+            int now = Networking.GetServerTimeInMilliseconds();
+
+            // ③ 挽く
+            if (grindStartMs != 0)
+            {
+                float t = (now - grindStartMs) / 1000f / grindSeconds;
+                if (t >= 1f)
+                {
+                    if (Networking.IsOwner(gameObject))
+                    {
+                        grindStartMs = 0; bowlFull = false; drawerFull = true; Commit();
+                    }
+                    t = 1f;
+                }
+                t = Mathf.Clamp01(t);
+                grinderCrank.Rotate(crankAxisLocal, 540f * Time.deltaTime, Space.Self);
+                SetScale(grinderBeans, 1f - t);
+                SetScale(drawerGrounds, t);
+                grinderStream.localScale = Vector3.one;
+                if (grindAudio != null && !grindAudio.isPlaying) grindAudio.Play();
+            }
+            else
+            {
+                if (grindAudio != null && grindAudio.isPlaying) grindAudio.Stop();
+            }
+
+            // ⑦ 抽出：フィルターの水が減り、サーバーにコーヒーがたまる
+            if (brewStartMs != 0)
+            {
+                float t = (now - brewStartMs) / 1000f / brewSeconds;
+                if (t >= 1f)
+                {
+                    if (Networking.IsOwner(gameObject))
+                    {
+                        brewStartMs = 0; serverFull = true; filterWater = 0; Commit();
+                    }
+                    t = 1f;
+                }
+                t = Mathf.Clamp01(t);
+                dripperWater.localScale = Vector3.one;
+                waterSmr.SetBlendShapeWeight(0, t * 100f);
+                SetServerLevel(t);
+                dripStream.localScale = t < 0.98f ? Vector3.one : Vector3.zero;
+            }
+        }
+
+        // ================= ⑤⑨ 傾けると注ぐ =================
+        void UpdatePour(ParticleSystem ps, Transform body, Vector3 upLocal, bool hasLiquid)
+        {
+            if (ps == null) return;
+            float angle = Vector3.Angle(body.TransformDirection(upLocal), transform.up);
+            var em = ps.emission;
+            em.enabled = hasLiquid && angle > pourAngle;
+        }
+
+        // ================= 同期 =================
+        void TakeOwnership()
+        {
+            if (!Networking.IsOwner(gameObject)) Networking.SetOwner(Networking.LocalPlayer, gameObject);
+        }
+
+        void Commit()
+        {
+            lastSyncedLocal = Time.time;
+            RequestSerialization();
+            ApplyVisuals();
+        }
+
+        public override void OnDeserialization()
+        {
+            ApplyVisuals();
+        }
+
+        /// <summary>同期した状態を見た目に反映（時間で進むものは Update 側）</summary>
+        void ApplyVisuals()
+        {
+            SetScale(scoopBeans, scoopFull ? 1f : 0f);
+
+            if (grindStartMs == 0)
+            {
+                SetScale(grinderBeans, bowlFull ? 1f : 0f);
+                SetScale(drawerGrounds, drawerFull ? 1f : 0f);
+                grinderStream.localScale = Vector3.zero;
+            }
+
+            SetScale(dripperGrounds, filterGrounds ? 1f : 0f);
+
+            if (brewStartMs == 0)
+            {
+                dripStream.localScale = Vector3.zero;
+                if (filterWater > 0)
+                {
+                    dripperWater.localScale = Vector3.one;
+                    float f = Mathf.Clamp01((float)filterWater / waterHitsToFill);
+                    waterSmr.SetBlendShapeWeight(0, (1f - f) * 100f);
+                }
+                else dripperWater.localScale = Vector3.zero;
+                SetServerLevel(serverFull ? 1f : 0f);
+            }
+
+            // ⑧ たまり切ったサーバーだけ持てる（持っている最中は外さない）
+            server.pickupable = serverFull || server.IsHeld;
+
+            // マグ：3段階で減る（local Z が高さ）
+            if (mugLevel > 0)
+                mugCoffee.localScale = new Vector3(1f, 1f, mugLevel / 3f);
+            else
+                mugCoffee.localScale = Vector3.zero;
+        }
+
+        void SetScale(Transform t, float s)
+        {
+            t.localScale = Vector3.one * s;
+        }
+
+        /// <summary>f=0 空 ～ 1 満杯。L0=100 で0%、全部0で100%</summary>
+        void SetServerLevel(float f)
+        {
+            if (f <= 0.001f) { serverCoffee.localScale = Vector3.zero; return; }
+            serverCoffee.localScale = Vector3.one;
+            float w0 = 0, w25 = 0, w50 = 0, w75 = 0;
+            if (f < 0.25f) { float k = f / 0.25f; w0 = 1 - k; w25 = k; }
+            else if (f < 0.5f) { float k = (f - 0.25f) / 0.25f; w25 = 1 - k; w50 = k; }
+            else if (f < 0.75f) { float k = (f - 0.5f) / 0.25f; w50 = 1 - k; w75 = k; }
+            else { float k = (f - 0.75f) / 0.25f; w75 = 1 - k; }
+            serverSmr.SetBlendShapeWeight(0, w0 * 100f);
+            serverSmr.SetBlendShapeWeight(1, w25 * 100f);
+            serverSmr.SetBlendShapeWeight(2, w50 * 100f);
+            serverSmr.SetBlendShapeWeight(3, w75 * 100f);
+        }
+
+        /// <summary>全部最初に戻す</summary>
+        public void ResetAll()
+        {
+            TakeOwnership();
+            scoopFull = bowlFull = drawerFull = filterGrounds = serverFull = false;
+            grindStartMs = brewStartMs = 0;
+            filterWater = mugLevel = mugHits = 0;
+            Commit();
+        }
+    }
+}

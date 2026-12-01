@@ -128,7 +128,7 @@ namespace VRChatCoffee
             // 3) Prefab
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
             var go = (GameObject)PrefabUtility.InstantiatePrefab(model);
-            var anim = go.GetComponent<Animator>() ?? go.AddComponent<Animator>();
+            var anim = go.GetComponent<Animator>(); if (anim == null) anim = go.AddComponent<Animator>();
             anim.runtimeAnimatorController = ctrl;
             anim.applyRootMotion = false;
             anim.cullingMode = AnimatorCullingMode.CullUpdateTransforms;

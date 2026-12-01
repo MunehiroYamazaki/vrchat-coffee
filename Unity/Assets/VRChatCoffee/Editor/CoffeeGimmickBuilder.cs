@@ -1,0 +1,240 @@
+#if UNITY_EDITOR
+using System.Linq;
+using UdonSharp;
+using UdonSharpEditor;
+using UnityEditor;
+using UnityEngine;
+using VRC.SDK3.Components;
+using VRC.SDKBase;
+
+namespace VRChatCoffee
+{
+    /// <summary>
+    /// Coffee.prefab（CoffeeSetup で作ったもの）からギミック付きの CoffeeGimmick.prefab を作る。
+    /// 触るのはこのプレハブの中だけ。シーンやプロジェクト設定は変更しない。
+    /// </summary>
+    public static class CoffeeGimmickBuilder
+    {
+        const string Root = CoffeeSetup.Root;
+        const string SrcPrefab = Root + "/Prefabs/Coffee.prefab";
+        const string OutPrefab = Root + "/Prefabs/CoffeeGimmick.prefab";
+        const int PickupLayer = 13;   // VRChat標準の Pickup レイヤー
+        const int DefaultLayer = 0;
+
+        static readonly string[] Scripts =
+            { "CoffeeStation", "CoffeeGrindButton", "CoffeeParticleTarget", "CoffeeMug" };
+
+        [MenuItem("Tools/VRChat Coffee/Build Gimmick Prefab")]
+        public static void Build()
+        {
+            if (!EnsureProgramAssets()) return;
+            if (AssetDatabase.LoadAssetAtPath<GameObject>(SrcPrefab) == null) CoffeeSetup.Setup();
+
+            var src = AssetDatabase.LoadAssetAtPath<GameObject>(SrcPrefab);
+            var root = (GameObject)PrefabUtility.InstantiatePrefab(src);
+            PrefabUtility.UnpackPrefabInstance(root, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            root.name = "CoffeeGimmick";
+            try { BuildInto(root); PrefabUtility.SaveAsPrefabAsset(root, OutPrefab); }
+            finally { Object.DestroyImmediate(root); }
+            AssetDatabase.SaveAssets();
+            Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(OutPrefab);
+            Debug.Log("[VRChatCoffee] ギミック付きプレハブを作成 → " + OutPrefab);
+        }
+
+        static bool EnsureProgramAssets()
+        {
+            bool created = false;
+            foreach (var s in Scripts)
+            {
+                var cs = $"{Root}/Scripts/{s}.cs";
+                var asset = $"{Root}/Scripts/{s}.asset";
+                if (AssetDatabase.LoadAssetAtPath<UdonSharpProgramAsset>(asset) != null) continue;
+                var p = ScriptableObject.CreateInstance<UdonSharpProgramAsset>();
+                p.sourceCsScript = AssetDatabase.LoadAssetAtPath<MonoScript>(cs);
+                AssetDatabase.CreateAsset(p, asset);
+                created = true;
+            }
+            if (created)
+            {
+                AssetDatabase.SaveAssets();
+                UdonSharpProgramAsset.CompileAllCsPrograms(true);
+            }
+            return true;
+        }
+
+        static Transform F(GameObject root, string name) =>
+            root.GetComponentsInChildren<Transform>(true).First(t => t.name == name);
+
+        static void BuildInto(GameObject root)
+        {
+            // 元のアニメーション（一連の流れを1本にしたもの）は使わない。各部はUdonで動かす
+            var anim = root.GetComponent<Animator>();
+            if (anim) Object.DestroyImmediate(anim);
+
+            var station = UdonSharpUndo.AddComponent<CoffeeStation>(root);
+
+            // ---- 持てる道具 ----
+            station.scoop = MakePickup(F(root, "Scoop"), null, "スプーン");
+            station.drawer = MakePickup(F(root, "GrinderDrawer"), null, "ドロワー");
+            station.kettle = MakePickup(F(root, "Kettle"), new[] { "Kettle_Body", "Kettle_Handle", "Kettle_Lid", "Kettle_Knob" }, "ケトル");
+            station.server = MakePickup(F(root, "Server"), new[] { "Server_Glass", "Server_Handle", "Server_Lid" }, "サーバー");
+            station.mug = MakePickup(F(root, "Mug"), new[] { "Mug_Body", "Mug_Handle" }, "マグカップ");
+            station.mug.UseText = "飲む";
+            station.server.pickupable = false;
+
+            // ---- 基準点 ----
+            station.scoopBowl = F(root, "Scoop_Bowl");
+            station.beanBagTouch = F(root, "BeanBag_TouchArea");
+            station.grinderBowlTouch = F(root, "Grinder_BowlTouchArea");
+            station.drawerCenter = F(root, "Drawer_Bottom");
+            station.dripperTouch = F(root, "Dripper_TouchArea");
+            station.touchRadius = 0.09f;
+
+            // ---- 表示 ----
+            station.scoopBeans = F(root, "Scoop_Beans");
+            station.grinderBeans = F(root, "Grinder_Beans");
+            station.grinderStream = F(root, "Grinder_GroundsStream");
+            station.grinderCrank = F(root, "Grinder_Crank");
+            station.drawerGrounds = F(root, "Drawer_Grounds");
+            station.dripperGrounds = F(root, "Dripper_Grounds");
+            station.dripperWater = F(root, "Dripper_Water");
+            station.dripStream = F(root, "Dripper_DripStream");
+            station.serverCoffee = F(root, "Server_Coffee");
+            station.mugCoffee = F(root, "Mug_Coffee");
+            station.kettleUpLocal = station.kettle.transform.InverseTransformDirection(root.transform.up);
+            station.serverUpLocal = station.server.transform.InverseTransformDirection(root.transform.up);
+            station.crankAxisLocal = station.grinderCrank.InverseTransformDirection(root.transform.up);
+            foreach (var t in new[] { station.scoopBeans, station.grinderBeans, station.grinderStream, station.drawerGrounds,
+                                      station.dripperGrounds, station.dripperWater, station.dripStream, station.serverCoffee, station.mugCoffee })
+                t.localScale = Vector3.zero;
+
+            // ---- ③ グラインダーのボウル（Use） ----
+            var bowl = F(root, "Grinder_BowlTouchArea").gameObject;
+            var sc = bowl.AddComponent<SphereCollider>();
+            sc.isTrigger = true; sc.radius = 0.07f / Mathf.Max(0.0001f, bowl.transform.lossyScale.x);
+            var grind = UdonSharpUndo.AddComponent<CoffeeGrindButton>(bowl);
+            grind.station = station;
+            grind.InteractionText = "豆を挽く";
+            Save(grind);
+
+            // ---- 注ぐパーティクル ----
+            station.kettlePour = MakePour(F(root, "Kettle_ParticleEmitter"), "WaterPour", new Color(0.75f, 0.9f, 1f, 0.8f));
+            station.serverPour = MakePour(F(root, "Server_ParticleEmitter"), "CoffeePour", new Color(0.22f, 0.1f, 0.04f, 0.95f));
+
+            // ---- ⑥ フィルターの当たり判定（水平の薄い板） ----
+            var filter = F(root, "Dripper_Filter").GetComponent<Renderer>().bounds;
+            var filterTarget = MakeHitBox(F(root, "Dripper"), "FilterHit",
+                new Vector3(filter.center.x, filter.max.y - 0.03f, filter.center.z), new Vector3(0.10f, 0.01f, 0.10f));
+            var ft = UdonSharpUndo.AddComponent<CoffeeParticleTarget>(filterTarget);
+            ft.station = station; ft.source = station.kettlePour; ft.isMug = false;
+            Save(ft);
+
+            // ---- ⑩ マグの当たり判定 ----
+            var mugB = F(root, "Mug_Body").GetComponent<Renderer>().bounds;
+            var mugTarget = MakeHitBox(F(root, "Mug"), "MugHit",
+                new Vector3(mugB.center.x, mugB.max.y - 0.015f, mugB.center.z), new Vector3(0.07f, 0.01f, 0.07f));
+
+            var mugScript = UdonSharpUndo.AddComponent<CoffeeMug>(F(root, "Mug").gameObject);
+            mugScript.station = station;
+            mugScript.coffeeParticles = station.serverPour;
+            Save(mugScript);
+
+            // ---- 音 ----
+            station.grindAudio = MakeAudio(F(root, "Grinder").gameObject, "grind", true);
+            station.gulpAudio = MakeAudio(F(root, "Mug").gameObject, "gulp", false);
+
+            Save(station);
+        }
+
+        static VRCPickup MakePickup(Transform t, string[] colliderParts, string label)
+        {
+            var go = t.gameObject;
+            foreach (var tr in go.GetComponentsInChildren<Transform>(true)) tr.gameObject.layer = PickupLayer;
+
+            var rends = go.GetComponentsInChildren<Renderer>(true)
+                .Where(r => colliderParts == null || colliderParts.Contains(r.name)).ToArray();
+            var b = rends[0].bounds;
+            foreach (var r in rends) b.Encapsulate(r.bounds);
+
+            var col = go.AddComponent<BoxCollider>();
+            col.center = t.InverseTransformPoint(b.center);
+            var s = t.InverseTransformVector(b.size);
+            col.size = new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
+
+            var rb = go.AddComponent<Rigidbody>();
+            rb.isKinematic = true; rb.useGravity = false;
+
+            var p = go.AddComponent<VRCPickup>();
+            p.AutoHold = VRC_Pickup.AutoHoldMode.Yes;
+            p.InteractionText = label;
+            p.proximity = 0.6f;
+            go.AddComponent<VRCObjectSync>();
+            return p;
+        }
+
+        static GameObject MakeHitBox(Transform parent, string name, Vector3 worldCenter, Vector3 worldSize)
+        {
+            var go = new GameObject(name);
+            go.layer = DefaultLayer;
+            go.transform.SetParent(parent, false);
+            go.transform.position = worldCenter;
+            go.transform.rotation = Quaternion.identity;
+            var ls = parent.lossyScale;
+            go.transform.localScale = new Vector3(1f / ls.x, 1f / ls.y, 1f / ls.z);
+            var bc = go.AddComponent<BoxCollider>();
+            bc.size = worldSize;
+            return go;
+        }
+
+        static ParticleSystem MakePour(Transform emitter, string name, Color color)
+        {
+            var go = new GameObject(name);
+            go.layer = DefaultLayer;
+            go.transform.SetParent(emitter, false);
+            var ps = go.AddComponent<ParticleSystem>();
+
+            var main = ps.main;
+            main.loop = true; main.playOnAwake = true;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startLifetime = 1.5f; main.startSpeed = 0.05f;
+            main.startSize = 0.008f; main.gravityModifier = 1f;
+            main.startColor = color; main.maxParticles = 300;
+
+            var em = ps.emission; em.rateOverTime = 70f; em.enabled = false;
+
+            var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Sphere; sh.radius = 0.004f;
+
+            var co = ps.collision;
+            co.enabled = true;
+            co.type = ParticleSystemCollisionType.World;
+            co.mode = ParticleSystemCollisionMode.Collision3D;
+            co.collidesWith = 1 << DefaultLayer;   // 道具（Pickupレイヤー）自身には当たらない
+            co.sendCollisionMessages = true;
+            co.lifetimeLoss = 1f;
+            co.quality = ParticleSystemCollisionQuality.High;
+            co.radiusScale = 1f;
+
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.sharedMaterial = AssetDatabase.GetBuiltinExtraResource<Material>("Default-ParticleSystem.mat");
+            r.renderMode = ParticleSystemRenderMode.Stretch;
+            r.velocityScale = 0.05f; r.lengthScale = 1.5f;
+            return ps;
+        }
+
+        static AudioSource MakeAudio(GameObject go, string clip, bool loop)
+        {
+            var a = go.AddComponent<AudioSource>();
+            a.clip = AssetDatabase.LoadAssetAtPath<AudioClip>($"{Root}/Audio/{clip}.wav");
+            a.playOnAwake = false; a.loop = loop;
+            a.spatialBlend = 1f; a.minDistance = 0.5f; a.maxDistance = 8f; a.volume = 0.7f;
+            return a;
+        }
+
+        static void Save(UdonSharpBehaviour b)
+        {
+            UdonSharpEditorUtility.CopyProxyToUdon(b);
+            EditorUtility.SetDirty(b);
+        }
+    }
+}
+#endif
