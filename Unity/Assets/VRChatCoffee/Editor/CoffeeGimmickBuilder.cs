@@ -81,6 +81,7 @@ namespace VRChatCoffee
             station.mug = MakePickup(F(root, "Mug"), new[] { "Mug_Body", "Mug_Handle" }, "マグカップ");
             station.mug.UseText = "飲む";
             station.server.pickupable = false;
+            station.drawer.pickupable = false;   // 粉がたまるまで持てない
 
             // ---- 基準点 ----
             station.scoopBowl = F(root, "Scoop_Bowl");
@@ -118,8 +119,10 @@ namespace VRChatCoffee
             Save(grind);
 
             // ---- 注ぐパーティクル ----
-            station.kettlePour = MakePour(F(root, "Kettle_ParticleEmitter"), "WaterPour", new Color(0.75f, 0.9f, 1f, 0.8f));
-            station.serverPour = MakePour(F(root, "Server_ParticleEmitter"), "CoffeePour", new Color(0.22f, 0.1f, 0.04f, 0.95f));
+            station.kettlePour = MakePour(F(root, "Kettle_ParticleEmitter"), F(root, "Kettle_Body"), "WaterPour",
+                new Color(0.80f, 0.92f, 1f, 0.55f), 0.0045f, 0.32f);
+            station.serverPour = MakePour(F(root, "Server_ParticleEmitter"), F(root, "Server_Glass"), "CoffeePour",
+                new Color(0.20f, 0.09f, 0.03f, 0.92f), 0.007f, 0.22f);
 
             // ---- ⑥ フィルターの当たり判定（水平の薄い板） ----
             var filter = F(root, "Dripper_Filter").GetComponent<Renderer>().bounds;
@@ -186,23 +189,59 @@ namespace VRChatCoffee
             return go;
         }
 
-        static ParticleSystem MakePour(Transform emitter, string name, Color color)
+        /// <summary>
+        /// 注ぐ液体の流れ。しぶき状の粒ではなく、1本につながった水流に見せる。
+        /// ・粒を高い密度で、注ぎ口の向きにほぼ同じ速さ・同じ位置から出す（散らさない）
+        /// ・Trails の Ribbon モードで粒どうしを1本の帯につなぐ（粒そのものは描かない）
+        /// ・重力で放物線を描き、ワールド空間なので道具を動かすと流れがしなる
+        /// ・帯の幅は根元が太く先が細い（落ちるほど加速して細くなる実際の水流と同じ）
+        /// </summary>
+        static ParticleSystem MakePour(Transform emitter, Transform body, string name, Color color, float width, float speed)
         {
             var go = new GameObject(name);
             go.layer = DefaultLayer;
             go.transform.SetParent(emitter, false);
+            // 注ぎ口の向き：本体の中心 → 注ぎ口（水平方向）
+            var b = body.GetComponent<Renderer>().bounds.center;
+            var dir = Vector3.ProjectOnPlane(emitter.position - b, Vector3.up).normalized;
+            go.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+            var ls = emitter.lossyScale;
+            go.transform.localScale = new Vector3(1f / ls.x, 1f / ls.y, 1f / ls.z);
             var ps = go.AddComponent<ParticleSystem>();
 
             var main = ps.main;
             main.loop = true; main.playOnAwake = true;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.startLifetime = 1.5f; main.startSpeed = 0.05f;
-            main.startSize = 0.008f; main.gravityModifier = 1f;
-            main.startColor = color; main.maxParticles = 300;
+            main.startLifetime = 0.9f;
+            main.startSpeed = speed;
+            main.startSize = width;
+            main.gravityModifier = 1f;
+            main.startColor = color;
+            main.maxParticles = 600;
 
-            var em = ps.emission; em.rateOverTime = 70f; em.enabled = false;
+            var em = ps.emission; em.rateOverTime = 240f; em.enabled = false;
 
-            var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Sphere; sh.radius = 0.004f;
+            var sh = ps.shape;
+            sh.shapeType = ParticleSystemShapeType.Cone;
+            sh.angle = 0f; sh.radius = 0.0005f;
+            sh.randomDirectionAmount = 0f; sh.randomPositionAmount = 0f;
+
+            var tr = ps.trails;
+            tr.enabled = true;
+            tr.mode = ParticleSystemTrailMode.Ribbon;
+            tr.ribbonCount = 1;
+            tr.textureMode = ParticleSystemTrailTextureMode.Stretch;
+            tr.sizeAffectsWidth = true;
+            tr.inheritParticleColor = true;
+            tr.minVertexDistance = 0.004f;
+            tr.dieWithParticles = true;
+            tr.worldSpace = true;
+            tr.splitSubEmitterRibbons = false;
+
+            // 落ちるほど細くなる（根元1.0 → 先0.55）
+            var sol = ps.sizeOverLifetime;
+            sol.enabled = true;
+            sol.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f, 0.55f)));
 
             var co = ps.collision;
             co.enabled = true;
@@ -210,15 +249,27 @@ namespace VRChatCoffee
             co.mode = ParticleSystemCollisionMode.Collision3D;
             co.collidesWith = 1 << DefaultLayer;   // 道具（Pickupレイヤー）自身には当たらない
             co.sendCollisionMessages = true;
-            co.lifetimeLoss = 1f;
+            co.lifetimeLoss = 1f;                  // 当たったらそこで流れが終わる
             co.quality = ParticleSystemCollisionQuality.High;
             co.radiusScale = 1f;
 
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = AssetDatabase.GetBuiltinExtraResource<Material>("Default-ParticleSystem.mat");
-            r.renderMode = ParticleSystemRenderMode.Stretch;
-            r.velocityScale = 0.05f; r.lengthScale = 1.5f;
+            var mat = PourMaterial();
+            r.sharedMaterial = mat;                // 粒（帯と同じ幅なので帯に溶け込む）
+            r.trailMaterial = mat;                 // 帯（丸いテクスチャを幅方向に引き伸ばして円柱っぽいツヤ）
+            r.renderMode = ParticleSystemRenderMode.Billboard;
             return ps;
+        }
+
+        static Material PourMaterial()
+        {
+            var path = Root + "/Materials/M_PourStream.mat";
+            var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (m != null) return m;
+            var src = AssetDatabase.GetBuiltinExtraResource<Material>("Default-ParticleSystem.mat");
+            m = new Material(src) { name = "M_PourStream" };
+            AssetDatabase.CreateAsset(m, path);
+            return m;
         }
 
         static AudioSource MakeAudio(GameObject go, string clip, bool loop)

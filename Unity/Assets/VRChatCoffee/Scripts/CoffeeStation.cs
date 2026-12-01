@@ -54,6 +54,7 @@ namespace VRChatCoffee
         public float brewSeconds = 10f;
         public int waterHitsToFill = 40;
         public int coffeeHitsToFill = 25;
+        public float sipSeconds = 1.2f;     // 一口でコーヒーが減るのにかかる時間
 
         // ---- 同期する状態 ----
         [UdonSynced] bool scoopFull;
@@ -73,6 +74,7 @@ namespace VRChatCoffee
         [HideInInspector] public Vector3 crankAxisLocal;
         SkinnedMeshRenderer waterSmr, serverSmr;
         float lastSyncedLocal;
+        float mugShown;                    // 表示中のマグの量（0〜1）。目標に向かってなめらかに動く
 
         void Start()
         {
@@ -87,6 +89,7 @@ namespace VRChatCoffee
         {
             CheckTouches();
             UpdateTimedAnimations();
+            UpdateMug();
             UpdatePour(kettlePour, kettle.transform, kettleUpLocal, true);
             UpdatePour(serverPour, server.transform, serverUpLocal, serverFull);
         }
@@ -285,11 +288,26 @@ namespace VRChatCoffee
             // ⑧ たまり切ったサーバーだけ持てる（持っている最中は外さない）
             server.pickupable = serverFull || server.IsHeld;
 
-            // マグ：3段階で減る（local Z が高さ）
-            if (mugLevel > 0)
-                mugCoffee.localScale = new Vector3(1f, 1f, mugLevel / 3f);
-            else
-                mugCoffee.localScale = Vector3.zero;
+            // ④の前：粉がたまるまでドロワーは持てない（持っている最中は外さない）
+            drawer.pickupable = drawerFull || drawer.IsHeld;
+        }
+
+        /// <summary>⑪ マグの量を目標までアニメーションで増減させる（local Z が高さ）</summary>
+        void UpdateMug()
+        {
+            float target = mugLevel / 3f;
+            if (mugShown != target)
+            {
+                float speed = (1f / 3f) / Mathf.Max(0.05f, sipSeconds);
+                if (target > mugShown) speed *= 3f; // 注がれるときは少し速く
+                mugShown = Mathf.MoveTowards(mugShown, target, speed * Time.deltaTime);
+            }
+            // ごくっ、ごくっと揺れながら減る
+            float wobble = 0f;
+            if (mugShown > target) wobble = Mathf.Abs(Mathf.Sin(Time.time * 14f)) * 0.03f;
+            float h = Mathf.Clamp01(mugShown + wobble);
+            if (mugShown > 0.001f) mugCoffee.localScale = new Vector3(1f, 1f, h);
+            else mugCoffee.localScale = Vector3.zero;
         }
 
         void SetScale(Transform t, float s)
