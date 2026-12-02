@@ -137,9 +137,10 @@ namespace VRChatCoffee
             Save(ft);
 
             // ---- ⑩ マグの当たり判定 ----
+            // 取っ手が Mug_Body に統合されたので、中心はコーヒー液面の位置を使う
             var mugB = F(root, "Mug_Body").GetComponent<Renderer>().bounds;
             var mugTarget = MakeHitBox(F(root, "Mug"), "MugHit",
-                new Vector3(mugB.center.x, mugB.max.y - 0.015f, mugB.center.z), new Vector3(0.07f, 0.01f, 0.07f));
+                new Vector3(F(root, "Mug_Coffee").position.x, mugB.max.y - 0.015f, F(root, "Mug_Coffee").position.z), new Vector3(0.07f, 0.01f, 0.07f));
 
             var mugScript = UdonSharpUndo.AddComponent<CoffeeMug>(F(root, "Mug").gameObject);
             mugScript.station = station;
