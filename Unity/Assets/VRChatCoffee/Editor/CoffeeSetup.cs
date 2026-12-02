@@ -29,6 +29,33 @@ namespace VRChatCoffee
             mi.materialLocation = ModelImporterMaterialLocation.InPrefab;
         }
 
+        // 豆袋の口の豆（平面）は Blender 側で面が下向きに書き出されていて、上から見ると裏面で消える。
+        // 面の向きを上向きに反転する
+        void OnPostprocessModel(GameObject root)
+        {
+            if (!IsTarget(assetPath)) return;
+            foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
+                if (mf.name == "BeanBag_BeanBed") FlipDownFacing(mf);
+        }
+
+        static void FlipDownFacing(MeshFilter mf)
+        {
+            var mesh = mf.sharedMesh;
+            var n = mesh.normals;
+            var sum = Vector3.zero;
+            foreach (var v in n) sum += mf.transform.TransformDirection(v);
+            if (sum.y >= 0f) return; // すでに上向き
+            for (int i = 0; i < n.Length; i++) n[i] = -n[i];
+            mesh.normals = n;
+            for (int s = 0; s < mesh.subMeshCount; s++)
+            {
+                var tri = mesh.GetTriangles(s);
+                for (int i = 0; i < tri.Length; i += 3) { var t = tri[i + 1]; tri[i + 1] = tri[i + 2]; tri[i + 2] = t; }
+                mesh.SetTriangles(tri, s);
+            }
+            if (mesh.tangents.Length == n.Length) mesh.RecalculateTangents();
+        }
+
         void OnPreprocessAnimation()
         {
             if (!IsTarget(assetPath)) return;
