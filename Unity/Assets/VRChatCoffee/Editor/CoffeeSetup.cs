@@ -59,6 +59,7 @@ namespace VRChatCoffee
             ("M_BlackPlastic", new Color(0.02f, 0.02f, 0.02f), 0f, 0.40f, 1f,    null),
             ("M_BrewWater",    new Color(0.16f, 0.07f, 0.03f), 0f, 0.08f, 0.90f, null),
             ("M_Ceramic",      new Color(0.92f, 0.92f, 0.90f), 0f, 0.15f, 1f,    null),
+            ("Material",       new Color(1f, 1f, 1f),          0f, 0.85f, 1f,    "fukuro_tex"), // 豆袋（Blender側のマテリアル名が "Material"）
             ("M_Mug",          new Color(1f, 1f, 1f),          0f, 0.15f, 1f,    "mug_tex"),
             ("M_Coffee",       new Color(0.12f, 0.05f, 0.02f), 0f, 0.10f, 0.92f, null),
             ("M_Counter",      new Color(0.55f, 0.38f, 0.22f), 0f, 0.70f, 1f,    null),
@@ -95,6 +96,8 @@ namespace VRChatCoffee
                 if (m.tex != null)
                     mat.SetTexture("_MainTex", AssetDatabase.LoadAssetAtPath<Texture2D>($"{TexDir}/{m.tex}.png"));
                 if (m.alpha < 1f) SetTransparent(mat); else SetOpaque(mat);
+                // マグは Blender で Background（ライトの影響なし）＋陰影を焼き込んだテクスチャなので、Unity でも Unlit にする
+                if (m.name == "M_Mug") mat.shader = Shader.Find("Unlit/Texture");
                 EditorUtility.SetDirty(mat);
                 importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), m.name), mat);
             }
