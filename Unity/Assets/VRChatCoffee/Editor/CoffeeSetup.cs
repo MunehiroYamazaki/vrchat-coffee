@@ -195,11 +195,11 @@ namespace VRChatCoffee
                 if (mat == null) { mat = new Material(standard); AssetDatabase.CreateAsset(mat, path); }
                 mat.shader = standard;
                 mat.SetColor("_Color", Color.white);
-                // ケトルとグラインダーの金属は、くすんだ使い古しの質感にしたテクスチャを作って使う
-                var tex = m.tex;
-                if (tex == "T_Kettle" || tex == "T_Grinder") tex = MakeWornTextures(tex);
-                mat.SetTexture("_MainTex", Tex(tex + "_BaseColor"));
-                var ms = Tex(tex + "_MetallicSmoothness");
+                mat.SetTexture("_MainTex", Tex(m.tex + "_BaseColor"));
+                // ケトルとグラインダーの金属は、テカリを抑えた版を使う
+                var ms = m.tex == "T_Kettle" || m.tex == "T_Grinder"
+                    ? Tex(MakeMatteMetal(m.tex))
+                    : Tex(m.tex + "_MetallicSmoothness");
                 mat.SetTexture("_MetallicGlossMap", ms);
                 mat.SetFloat("_GlossMapScale", 1f);
                 mat.SetFloat("_SmoothnessTextureChannel", 0f);
@@ -213,11 +213,11 @@ namespace VRChatCoffee
                 EditorUtility.SetDirty(mat);
                 importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), m.name), mat);
             }
-            // スプーン(M_Steel)も同じく、くすんだ古い金属にする
+            // スプーン(M_Steel)もテカリを抑える
             var steel = AssetDatabase.LoadAssetAtPath<Material>($"{MatDir}/M_Steel.mat");
-            steel.SetColor("_Color", new Color(0.46f, 0.44f, 0.40f));
-            steel.SetFloat("_Metallic", 0.6f);
-            steel.SetFloat("_Glossiness", 0.28f);
+            steel.SetColor("_Color", new Color(0.72f, 0.72f, 0.74f));
+            steel.SetFloat("_Metallic", 0.75f);
+            steel.SetFloat("_Glossiness", 0.42f);
             EditorUtility.SetDirty(steel);
             importer.SaveAndReimport();
 
@@ -264,38 +264,22 @@ namespace VRChatCoffee
         }
 
         /// <summary>
-        /// 元のテクスチャは変えずに、金属の部分だけを使い古した感じにしたコピーを作る。
-        /// 色を暗くくすませ、まだらな曇りを足し、ツヤを大きく落とす。木や陶器以外の非金属はそのまま。
+        /// 金属部分のテカリだけを抑えた MetallicSmoothness のコピーを作る。
+        /// 色（BaseColor）と木などの非金属は元のまま。汚れや模様は足さない。
         /// </summary>
-        static string MakeWornTextures(string src)
+        static string MakeMatteMetal(string src)
         {
-            var baseTex = LoadPng($"{TexDir}/{src}_BaseColor.png");
-            var msTex = LoadPng($"{TexDir}/{src}_MetallicSmoothness.png");
-            int w = baseTex.width, h = baseTex.height;
-            var col = baseTex.GetPixels();
-            var ms = msTex.GetPixels();
-            for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
+            var ms = LoadPng($"{TexDir}/{src}_MetallicSmoothness.png");
+            var px = ms.GetPixels();
+            for (int i = 0; i < px.Length; i++)
             {
-                int i = y * w + x;
-                float u = (float)x / w, v = (float)y / h;
-                var m = ms[y * msTex.height / h * msTex.width + x * msTex.width / w];
-                float metal = m.r;
-                float blotch = Mathf.PerlinNoise(u * 14f, v * 14f) * 0.65f + Mathf.PerlinNoise(u * 70f, v * 70f) * 0.35f;
-                float tarnish = Mathf.SmoothStep(0f, 1f, (blotch - 0.35f) * 2.2f);
-                var c = col[i];
-                var dull = new Color(c.r * 0.60f, c.g * 0.57f, c.b * 0.52f, c.a);
-                dull = Color.Lerp(dull, new Color(dull.r * 0.85f, dull.g * 0.82f, dull.b * 0.75f, c.a), tarnish);
-                col[i] = Color.Lerp(c, dull, metal);
-                m.a *= Mathf.Lerp(1f, Mathf.Lerp(0.45f, 0.28f, tarnish), metal);
-                m.r = metal * 0.7f;
-                ms[y * msTex.height / h * msTex.width + x * msTex.width / w] = m;
+                float metal = px[i].r;
+                px[i].a *= Mathf.Lerp(1f, 0.5f, metal);
+                px[i].r = metal * 0.8f;
             }
-            var name = src + "_Worn";
-            SavePng($"{TexDir}/{name}_BaseColor.png", w, h, col);
-            SavePng($"{TexDir}/{name}_MetallicSmoothness.png", msTex.width, msTex.height, ms);
-            Object.DestroyImmediate(baseTex);
-            Object.DestroyImmediate(msTex);
+            var name = src + "_Matte_MetallicSmoothness";
+            SavePng($"{TexDir}/{name}.png", ms.width, ms.height, px);
+            Object.DestroyImmediate(ms);
             return name;
         }
 
