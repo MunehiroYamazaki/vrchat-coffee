@@ -56,6 +56,21 @@ namespace VRChatCoffee
             if (mesh.tangents.Length == n.Length) mesh.RecalculateTangents();
         }
 
+        /// <summary>法線マップ / メタリックマップを正しい形式で読み込む</summary>
+        void OnPreprocessTexture()
+        {
+            var p = assetPath.Replace('\\', '/');
+            if (!p.StartsWith(CoffeeSetup.Root + "/Textures/")) return;
+            var ti = (TextureImporter)assetImporter;
+            if (p.EndsWith("_Normal.png")) ti.textureType = TextureImporterType.NormalMap;
+            else if (p.EndsWith("_MetallicSmoothness.png"))
+            {
+                ti.sRGBTexture = false;
+                ti.alphaSource = TextureImporterAlphaSource.FromInput;
+                ti.alphaIsTransparency = false;
+            }
+        }
+
         void OnPreprocessAnimation()
         {
             if (!IsTarget(assetPath)) return;
@@ -83,20 +98,27 @@ namespace VRChatCoffee
         {
             ("M_BeanBed",      new Color(0.80f, 0.80f, 0.80f), 0f, 0.40f, 1f,    "T_BeanBed"),
             ("M_Beans",        new Color(1f, 1f, 1f),          0f, 0.32f, 1f,    "T_CoffeeBean"),
-            ("M_BlackPlastic", new Color(0.02f, 0.02f, 0.02f), 0f, 0.40f, 1f,    null),
             ("M_BrewWater",    new Color(0.16f, 0.07f, 0.03f), 0f, 0.08f, 0.90f, null),
-            ("M_Ceramic",      new Color(0.92f, 0.92f, 0.90f), 0f, 0.15f, 1f,    null),
-            ("Material",       new Color(1f, 1f, 1f),          0f, 0.85f, 1f,    "fukuro_tex"), // 豆袋（Blender側のマテリアル名が "Material"）
+            ("M_BlackPlastic", new Color(0.02f, 0.02f, 0.02f), 0f, 0.40f, 1f,    null), // リセットボタンで使用
             ("M_Mug",          new Color(1f, 1f, 1f),          0f, 0.15f, 1f,    "mug_tex"),
             ("M_Coffee",       new Color(0.12f, 0.05f, 0.02f), 0f, 0.10f, 0.92f, null),
             ("M_Counter",      new Color(0.55f, 0.38f, 0.22f), 0f, 0.70f, 1f,    null),
-            ("M_FilterPaper",  new Color(0.78f, 0.60f, 0.38f), 0f, 0.80f, 1f,    null),
-            ("M_Glass",        new Color(0.85f, 0.90f, 0.92f), 0f, 0.05f, 0.25f, null),
             ("M_Grounds",      new Color(1f, 1f, 1f),          0f, 0.95f, 1f,    "T_Grounds"),
             ("M_Kraft",        new Color(0.60f, 0.43f, 0.26f), 0f, 0.85f, 1f,    null),
             ("M_Steel",        new Color(0.80f, 0.80f, 0.82f), 1f, 0.15f, 1f,    null),
-            ("M_Wood",         new Color(0.33f, 0.15f, 0.06f), 0f, 0.45f, 1f,    null),
-            ("M_WoodLight",    new Color(0.70f, 0.50f, 0.30f), 0f, 0.60f, 1f,    null),
+        };
+
+        // PBRテクスチャ一式を使うマテリアル: 名前, テクスチャ接頭辞
+        // {tex}_BaseColor / {tex}_MetallicSmoothness (R=Metallic, G=AO, A=Smoothness) / {tex}_Normal
+        static readonly (string name, string tex, bool transparent)[] PbrMats =
+        {
+            ("M_Kettle",       "T_Kettle",  false),
+            ("M_Grinder",      "T_Grinder", false),
+            ("M_Ceramic",      "T_Dripper", false),
+            ("M_FilterPaper",  "T_Dripper", false),
+            ("M_Glass",        "T_Server",  true),   // 透明度は BaseColor のアルファ
+            ("M_ServerPlastic","T_Server",  false),
+            ("M_BeanBag",      "T_BeanBag", false),
         };
 
         [MenuItem("Tools/VRChat Coffee/Setup (Materials + Animator + Prefab)")]
@@ -125,6 +147,28 @@ namespace VRChatCoffee
                 if (m.alpha < 1f) SetTransparent(mat); else SetOpaque(mat);
                 // マグは Blender で Background（ライトの影響なし）＋陰影を焼き込んだテクスチャなので、Unity でも Unlit にする
                 if (m.name == "M_Mug") mat.shader = Shader.Find("Unlit/Texture");
+                EditorUtility.SetDirty(mat);
+                importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), m.name), mat);
+            }
+            foreach (var m in PbrMats)
+            {
+                var path = $"{MatDir}/{m.name}.mat";
+                var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (mat == null) { mat = new Material(standard); AssetDatabase.CreateAsset(mat, path); }
+                mat.shader = standard;
+                mat.SetColor("_Color", Color.white);
+                mat.SetTexture("_MainTex", Tex(m.tex + "_BaseColor"));
+                var ms = Tex(m.tex + "_MetallicSmoothness");
+                mat.SetTexture("_MetallicGlossMap", ms);
+                mat.SetFloat("_GlossMapScale", 1f);
+                mat.SetFloat("_SmoothnessTextureChannel", 0f);
+                mat.EnableKeyword("_METALLICGLOSSMAP");
+                mat.SetTexture("_OcclusionMap", ms);
+                mat.SetFloat("_OcclusionStrength", 0.7f);
+                mat.SetTexture("_BumpMap", Tex(m.tex + "_Normal"));
+                mat.SetFloat("_BumpScale", 1f);
+                mat.EnableKeyword("_NORMALMAP");
+                if (m.transparent) SetTransparent(mat); else SetOpaque(mat);
                 EditorUtility.SetDirty(mat);
                 importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), m.name), mat);
             }
@@ -171,6 +215,8 @@ namespace VRChatCoffee
             Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
             Debug.Log("[VRChatCoffee] セットアップ完了 → " + PrefabPath);
         }
+
+        static Texture2D Tex(string n) => AssetDatabase.LoadAssetAtPath<Texture2D>($"{TexDir}/{n}.png");
 
         static void SetOpaque(Material m)
         {
