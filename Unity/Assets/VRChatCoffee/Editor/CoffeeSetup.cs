@@ -1,4 +1,5 @@
 #if UNITY_EDITOR
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.Animations;
@@ -35,7 +36,44 @@ namespace VRChatCoffee
         {
             if (!IsTarget(assetPath)) return;
             foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
+            {
                 if (mf.name == "BeanBag_BeanBed") FlipDownFacing(mf);
+                if (mf.name == "Grinder_Bowl") MakeDoubleSided(mf.sharedMesh);
+            }
+        }
+
+        // グラインダーの皿は外側の面しかなく、中をのぞくと向こうが透ける。裏向きの面を足して両面にする
+        static void MakeDoubleSided(Mesh mesh)
+        {
+            int n = mesh.vertexCount;
+            var verts = new List<Vector3>(mesh.vertices);
+            var normals = new List<Vector3>(mesh.normals);
+            var uv = new List<Vector2>(mesh.uv);
+            var uv2 = new List<Vector2>(mesh.uv2);
+            var tan = new List<Vector4>(mesh.tangents);
+            var subs = new List<int[]>();
+            for (int s = 0; s < mesh.subMeshCount; s++) subs.Add(mesh.GetTriangles(s));
+
+            for (int i = 0; i < n; i++)
+            {
+                verts.Add(verts[i]);
+                normals.Add(-normals[i]);
+                if (uv.Count >= n && uv.Count > i) uv.Add(uv[i]);
+                if (uv2.Count >= n && uv2.Count > i) uv2.Add(uv2[i]);
+                if (tan.Count >= n && tan.Count > i) { var t = tan[i]; t.w = -t.w; tan.Add(t); }
+            }
+            mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            if (uv.Count == verts.Count) mesh.SetUVs(0, uv);
+            if (uv2.Count == verts.Count) mesh.SetUVs(1, uv2);
+            if (tan.Count == verts.Count) mesh.SetTangents(tan);
+            for (int s = 0; s < subs.Count; s++)
+            {
+                var src = subs[s];
+                var tri = new List<int>(src);
+                for (int i = 0; i < src.Length; i += 3) { tri.Add(src[i] + n); tri.Add(src[i + 2] + n); tri.Add(src[i + 1] + n); }
+                mesh.SetTriangles(tri, s);
+            }
         }
 
         static void FlipDownFacing(MeshFilter mf)
@@ -157,8 +195,11 @@ namespace VRChatCoffee
                 if (mat == null) { mat = new Material(standard); AssetDatabase.CreateAsset(mat, path); }
                 mat.shader = standard;
                 mat.SetColor("_Color", Color.white);
-                mat.SetTexture("_MainTex", Tex(m.tex + "_BaseColor"));
-                var ms = Tex(m.tex + "_MetallicSmoothness");
+                // ケトルとグラインダーの金属は、くすんだ使い古しの質感にしたテクスチャを作って使う
+                var tex = m.tex;
+                if (tex == "T_Kettle" || tex == "T_Grinder") tex = MakeWornTextures(tex);
+                mat.SetTexture("_MainTex", Tex(tex + "_BaseColor"));
+                var ms = Tex(tex + "_MetallicSmoothness");
                 mat.SetTexture("_MetallicGlossMap", ms);
                 mat.SetFloat("_GlossMapScale", 1f);
                 mat.SetFloat("_SmoothnessTextureChannel", 0f);
@@ -172,6 +213,12 @@ namespace VRChatCoffee
                 EditorUtility.SetDirty(mat);
                 importer.AddRemap(new AssetImporter.SourceAssetIdentifier(typeof(Material), m.name), mat);
             }
+            // スプーン(M_Steel)も同じく、くすんだ古い金属にする
+            var steel = AssetDatabase.LoadAssetAtPath<Material>($"{MatDir}/M_Steel.mat");
+            steel.SetColor("_Color", new Color(0.46f, 0.44f, 0.40f));
+            steel.SetFloat("_Metallic", 0.6f);
+            steel.SetFloat("_Glossiness", 0.28f);
+            EditorUtility.SetDirty(steel);
             importer.SaveAndReimport();
 
             // 2) Animator Controller
@@ -214,6 +261,58 @@ namespace VRChatCoffee
             AssetDatabase.Refresh();
             Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
             Debug.Log("[VRChatCoffee] セットアップ完了 → " + PrefabPath);
+        }
+
+        /// <summary>
+        /// 元のテクスチャは変えずに、金属の部分だけを使い古した感じにしたコピーを作る。
+        /// 色を暗くくすませ、まだらな曇りを足し、ツヤを大きく落とす。木や陶器以外の非金属はそのまま。
+        /// </summary>
+        static string MakeWornTextures(string src)
+        {
+            var baseTex = LoadPng($"{TexDir}/{src}_BaseColor.png");
+            var msTex = LoadPng($"{TexDir}/{src}_MetallicSmoothness.png");
+            int w = baseTex.width, h = baseTex.height;
+            var col = baseTex.GetPixels();
+            var ms = msTex.GetPixels();
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                float u = (float)x / w, v = (float)y / h;
+                var m = ms[y * msTex.height / h * msTex.width + x * msTex.width / w];
+                float metal = m.r;
+                float blotch = Mathf.PerlinNoise(u * 14f, v * 14f) * 0.65f + Mathf.PerlinNoise(u * 70f, v * 70f) * 0.35f;
+                float tarnish = Mathf.SmoothStep(0f, 1f, (blotch - 0.35f) * 2.2f);
+                var c = col[i];
+                var dull = new Color(c.r * 0.60f, c.g * 0.57f, c.b * 0.52f, c.a);
+                dull = Color.Lerp(dull, new Color(dull.r * 0.85f, dull.g * 0.82f, dull.b * 0.75f, c.a), tarnish);
+                col[i] = Color.Lerp(c, dull, metal);
+                m.a *= Mathf.Lerp(1f, Mathf.Lerp(0.45f, 0.28f, tarnish), metal);
+                m.r = metal * 0.7f;
+                ms[y * msTex.height / h * msTex.width + x * msTex.width / w] = m;
+            }
+            var name = src + "_Worn";
+            SavePng($"{TexDir}/{name}_BaseColor.png", w, h, col);
+            SavePng($"{TexDir}/{name}_MetallicSmoothness.png", msTex.width, msTex.height, ms);
+            Object.DestroyImmediate(baseTex);
+            Object.DestroyImmediate(msTex);
+            return name;
+        }
+
+        static Texture2D LoadPng(string path)
+        {
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+            t.LoadImage(File.ReadAllBytes(path));
+            return t;
+        }
+
+        static void SavePng(string path, int w, int h, Color[] px)
+        {
+            var t = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+            t.SetPixels(px);
+            File.WriteAllBytes(path, t.EncodeToPNG());
+            Object.DestroyImmediate(t);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
         }
 
         static Texture2D Tex(string n) => AssetDatabase.LoadAssetAtPath<Texture2D>($"{TexDir}/{n}.png");
