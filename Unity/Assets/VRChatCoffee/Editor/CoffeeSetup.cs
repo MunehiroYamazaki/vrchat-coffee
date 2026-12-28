@@ -135,7 +135,7 @@ namespace VRChatCoffee
         static readonly (string name, Color col, float met, float rough, float alpha, string tex)[] Mats =
         {
             ("M_BeanBed",      new Color(0.80f, 0.80f, 0.80f), 0f, 0.40f, 1f,    "T_BeanBed"),
-            ("M_Beans",        new Color(1f, 1f, 1f),          0f, 0.32f, 1f,    "T_CoffeeBean"),
+            ("M_Beans",        new Color(1f, 1f, 1f),          0f, 0.847f, 1f,    "T_CoffeeBean"),
             ("M_BrewWater",    new Color(0.16f, 0.07f, 0.03f), 0f, 0.08f, 0.90f, null),
             ("M_BlackPlastic", new Color(0.02f, 0.02f, 0.02f), 0f, 0.40f, 1f,    null), // リセットボタンで使用
             ("M_Mug",          new Color(1f, 1f, 1f),          0f, 0.15f, 1f,    "mug_tex"),
@@ -148,15 +148,15 @@ namespace VRChatCoffee
 
         // PBRテクスチャ一式を使うマテリアル: 名前, テクスチャ接頭辞
         // {tex}_BaseColor / {tex}_MetallicSmoothness (R=Metallic, G=AO, A=Smoothness) / {tex}_Normal
-        static readonly (string name, string tex, bool transparent)[] PbrMats =
+        static readonly (string name, string tex, bool transparent, float gloss)[] PbrMats =
         {
-            ("M_Kettle",       "T_Kettle",  false),
-            ("M_Grinder",      "T_Grinder", false),
-            ("M_Ceramic",      "T_Dripper", false),
-            ("M_FilterPaper",  "T_Dripper", false),
-            ("M_Glass",        "T_Server",  true),   // 透明度は BaseColor のアルファ
-            ("M_ServerPlastic","T_Server",  false),
-            ("M_BeanBag",      "T_BeanBag", false),
+            ("M_Kettle",       "T_Kettle",  false, 1f),
+            ("M_Grinder",      "T_Grinder", false, 0.839f),
+            ("M_Ceramic",      "T_Dripper", false, 0.865f),
+            ("M_FilterPaper",  "T_Dripper", false, 1f),
+            ("M_Glass",        "T_Server",  true, 1f),   // 透明度は BaseColor のアルファ
+            ("M_ServerPlastic","T_Server",  false, 1f),
+            ("M_BeanBag",      "T_BeanBag", false, 0.034f),
         };
 
         [MenuItem("Tools/VRChat Coffee/Setup (Materials + Animator + Prefab)")]
@@ -201,7 +201,7 @@ namespace VRChatCoffee
                     ? Tex(MakeMatteMetal(m.tex))
                     : Tex(m.tex + "_MetallicSmoothness");
                 mat.SetTexture("_MetallicGlossMap", ms);
-                mat.SetFloat("_GlossMapScale", 1f);
+                mat.SetFloat("_GlossMapScale", m.gloss);   // ツヤの倍率（Unity上で調整した値）
                 mat.SetFloat("_SmoothnessTextureChannel", 0f);
                 mat.EnableKeyword("_METALLICGLOSSMAP");
                 mat.SetTexture("_OcclusionMap", ms);
